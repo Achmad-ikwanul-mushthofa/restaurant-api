@@ -1,9 +1,10 @@
 {
     "compilerOptions": {
         "target": "ES2022",
-        "module": "CommonJS",
+        "module": "Node16",
+        "moduleResolution": "Node16",
         "outDir": "./dist",
-        "rootDir": "./",
+        "rootDir": "./src",
         "strict": true,
         "esModuleInterop": true,
         "skipLibCheck": true,
@@ -13,7 +14,7 @@
         ]
     },
     "include": [
-        "prisma/**/*",
-        "src/**/*"
+        "src/**/*.ts",
+        "src/**/*.tsx"
     ]
 }

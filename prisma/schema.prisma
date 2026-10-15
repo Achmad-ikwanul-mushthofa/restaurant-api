@@ -7,13 +7,20 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// ==========================================
-// ENUMS
-// ==========================================
-
 enum Role {
   ADMIN
   STAFF
+}
+
+enum TableStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CustomerSessionStatus {
+  ACTIVE
+  EXPIRED
+  COMPLETED
 }
 
 enum MenuCategory {
@@ -31,154 +38,244 @@ enum OrderType {
 }
 
 enum OrderStatus {
-  PENDING      // Pesanan baru dibuat
-  PREPARING    // Sedang dimasak/disiapkan di dapur
-  READY        // Pesanan selesai dibuat & siap disajikan/diambil
-  SERVED       // Pesanan sudah sampai di meja konsumen
-  COMPLETED    // Pesanan sudah selesai & dibayar
-  CANCELLED    // Pesanan dibatalkan
+  PENDING
+  PREPARING
+  READY
+  SERVED
+  COMPLETED
+  CANCELLED
 }
 
 enum PaymentStatus {
   UNPAID
   PAID
   REFUNDED
+  FAILED
+  EXPIRED
 }
 
 enum PaymentMethod {
   CASH
   QRIS
   TRANSFER
+  MIDTRANS
 }
 
-// ==========================================
-// MODELS
-// ==========================================
-
-// 1. User & Hak Akses Staf Restoran
 model User {
-  id           String               @id @default(uuid())
+  id           String  @id @default(uuid())
   name         String
-  email        String               @unique
+  email        String  @unique
   passwordHash String
-  role         Role                 @default(STAFF)
+  role         Role    @default(STAFF)
   phone        String?
-  isActive     Boolean              @default(true)
-  createdAt    DateTime             @default(now())
-  updatedAt    DateTime             @updatedAt
-  
-  orders       Order[]
-  payments     Payment[]
-  statusLogs   OrderStatusHistory[]
+  isActive     Boolean @default(true)
+
+  orders     Order[]
+  payments   Payment[]
+  statusLogs OrderStatusHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+  @@index([isActive])
 }
 
-// 2. Data Pelanggan & Membership
+model RestaurantTable {
+  id          String      @id @default(uuid())
+  tableNumber Int         @unique
+  tableToken  String      @unique
+  status      TableStatus @default(ACTIVE)
+
+  sessions CustomerSession[]
+  orders   Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+}
+
+model CustomerSession {
+  id           String                @id @default(uuid())
+  tableId      String
+  sessionToken String                @unique
+  status       CustomerSessionStatus @default(ACTIVE)
+  expiresAt    DateTime?
+
+  table  RestaurantTable @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tableId])
+  @@index([status])
+  @@index([expiresAt])
+}
+
 model Customer {
-  id         String      @id @default(uuid())
-  name       String
-  phone      String      @unique
-  email      String?
-  address    String?
-  points     Int         @default(0) // Poin loyalitas pelanggan
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
+  id      String  @id @default(uuid())
+  name    String
+  phone   String  @unique
+  email   String?
+  address String?
+  points  Int     @default(0)
 
   membership Membership?
   orders     Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model Membership {
-  id              String   @id @default(uuid())
-  customerId      String   @unique
-  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  memberCode      String   @unique
-  discountPercent Float    @default(10)
-  isActive        Boolean  @default(true)
-  joinedAt        DateTime @default(now())
+  id              String  @id @default(uuid())
+  customerId      String  @unique
+  memberCode      String  @unique
+  discountPercent Float   @default(10)
+  isActive        Boolean @default(true)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  joinedAt DateTime @default(now())
+
+  @@index([isActive])
 }
 
-// 3. Manajemen Menu & Katalog Makanan/Minuman
 model MenuItem {
   id          String       @id @default(uuid())
   name        String
-  description String?      @db.Text
+  description String?
   price       Float
   category    MenuCategory @default(MAKANAN)
-  imageUrl    String?      @db.Text  // Memuat URL Gambar atau String Base64 dari Device
-  isAvailable Boolean      @default(true) // Menandakan Stok Tersedia / Habis
-  stockQty    Int          @default(100)  // Lacak Jumlah Stok Tersedia
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  imageUrl    String?
 
-  orderItems  OrderItem[]
+  isAvailable Boolean @default(true)
+  stockQty    Int     @default(100)
+
+  // Menu yang diarsipkan tidak ditampilkan di daftar menu aktif.
+  // Data tetap disimpan untuk menjaga riwayat transaksi.
+  isDeleted Boolean @default(false)
+
+  orderItems OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category])
+  @@index([isAvailable])
+  @@index([isDeleted])
 }
 
-// 4. Sistem Pesanan (Orders & Transactions)
 model Order {
-  id             String               @id @default(uuid())
-  orderNumber    String               @unique // Contoh: ORD-20260205-001
-  tableNumber    Int?                 // Kosong jika Takeaway
-  orderType      OrderType            @default(DINE_IN)
-  status         OrderStatus          @default(PENDING)
-  paymentStatus  PaymentStatus        @default(UNPAID)
-  
-  // Perhitungan Keuangan Transaksi POS
-  subtotal       Float                @default(0)
-  tax            Float                @default(0) // PB1 (biasanya 10%)
-  serviceCharge  Float                @default(0) // Service Fee (misal 5%)
-  discount       Float                @default(0)
-  totalPrice     Float                @default(0)
-  note           String?              // Catatan khusus untuk pesanan ini
+  id          String @id @default(uuid())
+  orderNumber String @unique
 
-  // Relasi Staf Kasir & Pelanggan
-  userId         String?
-  user           User?                @relation(fields: [userId], references: [id])
-  customerId     String?
-  customer       Customer?            @relation(fields: [customerId], references: [id])
-  
-  orderItems     OrderItem[]
-  payment        Payment?
-  statusHistory  OrderStatusHistory[]
-  
-  createdAt      DateTime             @default(now())
-  updatedAt      DateTime             @updatedAt
+  orderType     OrderType     @default(DINE_IN)
+  status        OrderStatus   @default(PENDING)
+  paymentStatus PaymentStatus @default(UNPAID)
+
+  tableId String?
+  table   RestaurantTable? @relation(fields: [tableId], references: [id], onDelete: SetNull)
+
+  customerSessionId String?
+  customerSession   CustomerSession? @relation(fields: [customerSessionId], references: [id], onDelete: SetNull)
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  subtotal      Float @default(0)
+  tax           Float @default(0)
+  serviceCharge Float @default(0)
+  discount      Float @default(0)
+  totalPrice    Float @default(0)
+
+  note String?
+
+  orderItems    OrderItem[]
+  payment       Payment?
+  statusHistory OrderStatusHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tableId])
+  @@index([customerSessionId])
+  @@index([customerId])
+  @@index([userId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@index([createdAt])
 }
 
-// 5. Item Detail Pesanan
 model OrderItem {
-  id         String   @id @default(uuid())
+  id String @id @default(uuid())
+
   orderId    String
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   menuItemId String
-  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
-  quantity   Int
-  price      Float    // Harga saat dibeli (menghindari masalah jika harga menu naik di masa depan)
-  notes      String?  // Catatan per item (contoh: "Pedas Manis", "Tanpa Es")
+
+  quantity Int
+  price    Float
+  notes    String?
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+
+  @@index([orderId])
+  @@index([menuItemId])
 }
 
-// 6. Pembayaran (Payment Settlement)
 model Payment {
-  id           String        @id @default(uuid())
-  orderId      String        @unique
-  order        Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  id String @id @default(uuid())
+
+  orderId String @unique
+
   amount       Float
-  payAmount    Float         // Uang tunai/nominal yang dibayarkan konsumen
-  changeAmount Float         @default(0) // Uang kembalian
-  method       PaymentMethod
-  paidAt       DateTime      @default(now())
-  
-  receivedById String
-  receivedBy   User          @relation(fields: [receivedById], references: [id])
+  payAmount    Float @default(0)
+  changeAmount Float @default(0)
+
+  method PaymentMethod
+  status PaymentStatus @default(UNPAID)
+
+  midtransOrderId String?
+  midtransToken   String?
+  transactionId   String?
+  paymentType     String?
+
+  paidAt DateTime?
+
+  receivedById String?
+  receivedBy   User?   @relation(fields: [receivedById], references: [id], onDelete: SetNull)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([midtransOrderId])
+  @@index([transactionId])
 }
 
-// 7. Audit Log / Riwayat Perubahan Status Pesanan
 model OrderStatusHistory {
-  id          String      @id @default(uuid())
+  id String @id @default(uuid())
+
   orderId     String
-  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  status      OrderStatus
-  changedById String
-  changedBy   User        @relation(fields: [changedById], references: [id])
-  changedAt   DateTime    @default(now())
-  note        String?
+  changedById String?
+
+  status    OrderStatus
+  changedAt DateTime    @default(now())
+  note      String?
+
+  order     Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  changedBy User? @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([changedById])
+  @@index([status])
+  @@index([changedAt])
 }

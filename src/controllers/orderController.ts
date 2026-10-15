@@ -2,6 +2,10 @@ import { Request, Response } from "express";
 import { prisma } from "../utils/prisma";
 import { updateOrderStatusWithHistorySchema } from "../validations/historySchemas";
 import { createOrderSchema } from "../validations/orderSchema";
+import {
+  emitOrderCreated,
+  emitOrderStatusChanged,
+} from "../socket/order.socket";
 
 // ======================================================
 // CREATE ORDER
@@ -12,6 +16,10 @@ export const createOrder = async (
   res: Response,
 ): Promise<void> => {
   try {
+    // ==================================================
+    // VALIDASI REQUEST
+    // ==================================================
+
     const validatedData = createOrderSchema.parse(req.body);
 
     // ==================================================
@@ -20,20 +28,231 @@ export const createOrder = async (
 
     const userId = (req as any).user?.userId;
 
-    if (!userId) {
-      res.status(401).json({
-        message: "User tidak terautentikasi",
+    // ==================================================
+    // AMBIL SESSION TOKEN
+    // ==================================================
+
+    const headerSessionToken = req.headers["x-session-token"];
+
+    const sessionToken =
+      validatedData.sessionToken ||
+      (typeof headerSessionToken === "string" ? headerSessionToken : undefined);
+
+    let customerSessionId: string | undefined;
+
+    let tableId: string | undefined;
+
+    // ==================================================
+    // CUSTOMER SESSION
+    // ==================================================
+
+    if (sessionToken) {
+      const customerSession = await prisma.customerSession.findUnique({
+        where: {
+          sessionToken,
+        },
+
+        include: {
+          table: true,
+        },
       });
+
+      if (!customerSession) {
+        res.status(401).json({
+          message: "Customer session tidak valid",
+        });
+
+        return;
+      }
+
+      // ==============================
+      // CEK STATUS SESSION
+      // ==============================
+
+      if (customerSession.status !== "ACTIVE") {
+        res.status(401).json({
+          message: "Customer session sudah tidak aktif",
+        });
+
+        return;
+      }
+
+      // ==============================
+      // CEK EXPIRED
+      // ==============================
+
+      if (
+        customerSession.expiresAt &&
+        customerSession.expiresAt.getTime() <= Date.now()
+      ) {
+        await prisma.customerSession.update({
+          where: {
+            id: customerSession.id,
+          },
+
+          data: {
+            status: "EXPIRED",
+          },
+        });
+
+        res.status(401).json({
+          message: "Customer session sudah kedaluwarsa",
+        });
+
+        return;
+      }
+
+      // ==============================
+      // CEK TABLE
+      // ==============================
+
+      if (customerSession.table.status !== "ACTIVE") {
+        res.status(400).json({
+          message: "Meja sedang tidak aktif",
+        });
+
+        return;
+      }
+
+      customerSessionId = customerSession.id;
+
+      tableId = customerSession.tableId;
+    }
+
+    // ==================================================
+    // VALIDASI SUMBER ORDER
+    // ==================================================
+
+    if (!userId && !customerSessionId) {
+      res.status(401).json({
+        message: "User atau customer session wajib tersedia",
+      });
+
       return;
     }
 
     // ==================================================
-    // AMBIL SEMUA ID MENU
+    // VALIDASI USER ADMIN / STAFF
     // ==================================================
 
-    const menuItemIds = validatedData.items.map(
-      (item: { menuItemId: string; quantity: number }) => item.menuItemId,
-    );
+    if (userId) {
+      const user = await prisma.user.findFirst({
+        where: {
+          id: userId,
+          isActive: true,
+        },
+      });
+
+      if (!user) {
+        res.status(401).json({
+          message: "User tidak valid atau tidak aktif",
+        });
+
+        return;
+      }
+    }
+
+    // ==================================================
+    // CUSTOMER QR HANYA DINE IN
+    // ==================================================
+
+    if (customerSessionId && validatedData.orderType !== "DINE_IN") {
+      res.status(400).json({
+        message:
+          "Order dari customer session hanya dapat digunakan untuk DINE_IN",
+      });
+
+      return;
+    }
+
+    // ==================================================
+    // ADMIN / STAFF MEMILIH MEJA
+    // ==================================================
+
+    if (
+      !customerSessionId &&
+      validatedData.tableNumber !== undefined &&
+      validatedData.tableNumber !== null
+    ) {
+      const tableNumber = Number(validatedData.tableNumber);
+
+      if (!Number.isInteger(tableNumber)) {
+        res.status(400).json({
+          message: "Nomor meja tidak valid",
+        });
+
+        return;
+      }
+
+      const table = await prisma.restaurantTable.findFirst({
+        where: {
+          tableNumber,
+          status: "ACTIVE",
+        },
+      });
+
+      if (!table) {
+        res.status(400).json({
+          message: "Meja tidak ditemukan atau tidak aktif",
+        });
+
+        return;
+      }
+
+      tableId = table.id;
+    }
+
+    // ==================================================
+    // AMBIL MENU
+    // ==================================================
+
+    /*
+     * Gabungkan menu yang sama.
+     *
+     * Contoh:
+     *
+     * Nasi Goreng x2
+     * Nasi Goreng x1
+     *
+     * menjadi:
+     *
+     * Nasi Goreng x3
+     */
+
+    const itemMap = new Map<
+      string,
+      {
+        menuItemId: string;
+        quantity: number;
+        notes: string | null;
+      }
+    >();
+
+    for (const item of validatedData.items) {
+      const existing = itemMap.get(item.menuItemId);
+
+      if (existing) {
+        existing.quantity += item.quantity;
+
+        if (item.notes) {
+          existing.notes = existing.notes
+            ? `${existing.notes}; ${item.notes}`
+            : item.notes;
+        }
+      } else {
+        itemMap.set(item.menuItemId, {
+          menuItemId: item.menuItemId,
+
+          quantity: item.quantity,
+
+          notes: item.notes ?? null,
+        });
+      }
+    }
+
+    const orderItemsInput = Array.from(itemMap.values());
+
+    const menuItemIds = orderItemsInput.map((item) => item.menuItemId);
 
     // ==================================================
     // CARI MENU
@@ -47,12 +266,44 @@ export const createOrder = async (
       },
     });
 
-    // Pastikan semua menu ditemukan
     if (menuItems.length !== menuItemIds.length) {
       res.status(400).json({
         message: "Salah satu atau lebih menu item tidak ditemukan",
       });
+
       return;
+    }
+
+    // ==================================================
+    // CEK MENU
+    // ==================================================
+
+    for (const item of orderItemsInput) {
+      const menuItem = menuItems.find((menu) => menu.id === item.menuItemId);
+
+      if (!menuItem) {
+        res.status(400).json({
+          message: "Menu tidak ditemukan",
+        });
+
+        return;
+      }
+
+      if (!menuItem.isAvailable) {
+        res.status(400).json({
+          message: `Menu "${menuItem.name}" sedang tidak tersedia`,
+        });
+
+        return;
+      }
+
+      if (menuItem.stockQty < item.quantity) {
+        res.status(400).json({
+          message: `Stock menu "${menuItem.name}" tidak mencukupi`,
+        });
+
+        return;
+      }
     }
 
     // ==================================================
@@ -61,43 +312,47 @@ export const createOrder = async (
 
     let subtotal = 0;
 
-    const orderItemsData = validatedData.items.map(
-      (item: { menuItemId: string; quantity: number }) => {
-        const menuItem = menuItems.find((menu) => menu.id === item.menuItemId);
+    const orderItemsData = orderItemsInput.map((item) => {
+      const menuItem = menuItems.find((menu) => menu.id === item.menuItemId);
 
-        if (!menuItem) {
-          throw new Error("Menu tidak ditemukan");
-        }
+      if (!menuItem) {
+        throw new Error("MENU_NOT_FOUND");
+      }
 
-        const price = menuItem.price;
+      const price = menuItem.price;
 
-        subtotal += price * item.quantity;
+      subtotal += price * item.quantity;
 
-        return {
-          menuItemId: item.menuItemId,
-          quantity: item.quantity,
-          price,
-        };
-      },
-    );
+      return {
+        menuItemId: item.menuItemId,
+
+        quantity: item.quantity,
+
+        price,
+
+        notes: item.notes,
+      };
+    });
 
     // ==================================================
-    // HITUNG DISKON MEMBER
-    // ==================================================
-    //
-    // Customer yang memiliki Membership:
-    // mendapatkan diskon 10%
-    //
-    // Customer tanpa Membership:
-    // tidak mendapatkan diskon
-    //
-    // Diskon dihitung oleh backend agar tidak bisa
-    // dimanipulasi oleh frontend.
+    // DISKON CUSTOMER
     // ==================================================
 
     let discount = 0;
 
-    if (validatedData.customerId) {
+    // Customer dari QR tidak boleh menentukan customerId
+    // sendiri karena identitasnya belum diverifikasi.
+    if (customerSessionId && validatedData.customerId) {
+      res.status(400).json({
+        message:
+          "Diskon membership tidak dapat digunakan melalui QR tanpa verifikasi pelanggan",
+      });
+      return;
+    }
+
+    // Pemilihan customer hanya diperbolehkan untuk
+    // pesanan yang dibuat oleh admin atau staf terautentikasi.
+    if (userId && validatedData.customerId) {
       const customer = await prisma.customer.findUnique({
         where: {
           id: validatedData.customerId,
@@ -107,7 +362,6 @@ export const createOrder = async (
         },
       });
 
-      // Customer ID dikirim tetapi tidak ditemukan
       if (!customer) {
         res.status(400).json({
           message: "Customer tidak ditemukan",
@@ -115,82 +369,181 @@ export const createOrder = async (
         return;
       }
 
-      // Customer memiliki membership
-      if (customer.membership) {
-        discount = Math.floor(subtotal * 0.1);
+      if (customer.membership?.isActive) {
+        discount = Math.floor(
+          subtotal * (customer.membership.discountPercent / 100),
+        );
       }
     }
 
     // ==================================================
-    // HITUNG TOTAL AKHIR
+    // TOTAL
     // ==================================================
 
-    const totalPrice = Math.max(0, subtotal - discount);
+    const tax = 0;
+
+    const serviceCharge = 0;
+
+    const totalPrice = Math.max(0, subtotal - discount + tax + serviceCharge);
 
     // ==================================================
-    // GENERATE ORDER NUMBER
+    // ORDER NUMBER
     // ==================================================
 
     const now = new Date();
 
-    const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(
-      2,
-      "0",
-    )}${String(now.getDate()).padStart(2, "0")}`;
+    const date =
+      `${now.getFullYear()}` +
+      `${String(now.getMonth() + 1).padStart(2, "0")}` +
+      `${String(now.getDate()).padStart(2, "0")}`;
 
-    const randomNumber = Math.floor(100 + Math.random() * 900);
+    const randomNumber = Math.floor(100000 + Math.random() * 900000);
 
     const orderNumber = `ORD-${date}-${randomNumber}`;
 
     // ==================================================
-    // CREATE ORDER
+    // TRANSACTION
     // ==================================================
 
-    const newOrder = await prisma.order.create({
-      data: {
-        orderNumber,
+    const newOrder = await prisma.$transaction(async (tx) => {
+      // ============================================
+      // STOCK ATOMIC UPDATE
+      // ============================================
 
-        tableNumber: validatedData.tableNumber,
+      for (const item of orderItemsInput) {
+        /*
+         * Hanya decrement jika stock
+         * masih mencukupi.
+         *
+         * Ini mencegah stock menjadi
+         * minus karena dua customer
+         * order bersamaan.
+         */
 
-        orderType: validatedData.orderType ?? "DINE_IN",
+        const stockUpdate = await tx.menuItem.updateMany({
+          where: {
+            id: item.menuItemId,
 
-        customerId: validatedData.customerId ?? undefined,
+            stockQty: {
+              gte: item.quantity,
+            },
+          },
 
-        subtotal,
+          data: {
+            stockQty: {
+              decrement: item.quantity,
+            },
+          },
+        });
 
-        discount,
+        if (stockUpdate.count !== 1) {
+          throw new Error(`STOCK_NOT_ENOUGH:${item.menuItemId}`);
+        }
 
-        totalPrice,
+        // ========================================
+        // UPDATE AVAILABLE
+        // ========================================
 
-        userId,
+        await tx.menuItem.updateMany({
+          where: {
+            id: item.menuItemId,
 
-        orderItems: {
-          create: orderItemsData,
-        },
-      },
+            stockQty: 0,
+          },
 
-      include: {
-        customer: {
-          include: {
-            membership: true,
+          data: {
+            isAvailable: false,
+          },
+        });
+      }
+
+      // ============================================
+      // CREATE ORDER
+      // ============================================
+
+      const order = await tx.order.create({
+        data: {
+          orderNumber,
+
+          orderType: validatedData.orderType,
+
+          tableId,
+
+          customerSessionId,
+
+          customerId: validatedData.customerId ?? undefined,
+
+          userId: userId ?? undefined,
+
+          subtotal,
+
+          tax,
+
+          serviceCharge,
+
+          discount,
+
+          totalPrice,
+
+          note: validatedData.note ?? null,
+
+          orderItems: {
+            create: orderItemsData,
           },
         },
 
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
+        include: {
+          table: true,
 
-        orderItems: {
-          include: {
-            menuItem: true,
+          customerSession: true,
+
+          customer: {
+            include: {
+              membership: true,
+            },
+          },
+
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+            },
+          },
+
+          orderItems: {
+            include: {
+              menuItem: true,
+            },
           },
         },
-      },
+      });
+
+      // ============================================
+      // CREATE STATUS HISTORY
+      // ============================================
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+
+          status: "PENDING",
+
+          changedById: userId ?? null,
+
+          note: "Order dibuat",
+        },
+      });
+
+      return order;
     });
+
+    // ==================================================
+    // SOCKET ORDER CREATED
+    // ==================================================
+
+    emitOrderCreated(newOrder);
 
     // ==================================================
     // RESPONSE
@@ -198,29 +551,61 @@ export const createOrder = async (
 
     res.status(201).json({
       message: "Pesanan berhasil dibuat",
+
       data: newOrder,
     });
   } catch (error: any) {
     console.error("CREATE ORDER ERROR:", error);
 
     // ==================================================
-    // ZOD VALIDATION ERROR
+    // ZOD ERROR
     // ==================================================
 
     if (error.name === "ZodError") {
       res.status(400).json({
         message: "Validasi gagal",
+
         errors: error.errors,
       });
+
       return;
     }
 
     // ==================================================
-    // INTERNAL SERVER ERROR
+    // STOCK ERROR
+    // ==================================================
+
+    if (
+      typeof error.message === "string" &&
+      error.message.startsWith("STOCK_NOT_ENOUGH:")
+    ) {
+      res.status(400).json({
+        message:
+          "Stock menu tidak mencukupi. Silakan refresh menu dan coba lagi.",
+      });
+
+      return;
+    }
+
+    // ==================================================
+    // MENU ERROR
+    // ==================================================
+
+    if (error.message === "MENU_NOT_FOUND") {
+      res.status(400).json({
+        message: "Menu tidak ditemukan",
+      });
+
+      return;
+    }
+
+    // ==================================================
+    // INTERNAL ERROR
     // ==================================================
 
     res.status(500).json({
       message: "Internal Server Error",
+
       error: error.message,
     });
   }
@@ -237,6 +622,10 @@ export const getAllOrders = async (
   try {
     const orders = await prisma.order.findMany({
       include: {
+        table: true,
+
+        customerSession: true,
+
         customer: {
           include: {
             membership: true,
@@ -248,6 +637,7 @@ export const getAllOrders = async (
             id: true,
             name: true,
             email: true,
+            role: true,
           },
         },
 
@@ -258,6 +648,22 @@ export const getAllOrders = async (
         },
 
         payment: true,
+
+        statusHistory: {
+          include: {
+            changedBy: {
+              select: {
+                id: true,
+                name: true,
+                role: true,
+              },
+            },
+          },
+
+          orderBy: {
+            changedAt: "desc",
+          },
+        },
       },
 
       orderBy: {
@@ -272,7 +678,8 @@ export const getAllOrders = async (
     console.error("GET ORDERS ERROR:", error);
 
     res.status(500).json({
-      message: "Internal Server Error",
+      message: "Gagal mengambil data pesanan",
+
       error: error.message,
     });
   }
@@ -287,13 +694,17 @@ export const updateOrderStatus = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
+
+    if (!id) {
+      res.status(400).json({
+        message: "ID pesanan wajib diisi",
+      });
+
+      return;
+    }
 
     const validatedData = updateOrderStatusWithHistorySchema.parse(req.body);
-
-    // ==================================================
-    // AMBIL USER DARI JWT
-    // ==================================================
 
     const userId = (req as any).user?.userId;
 
@@ -301,6 +712,26 @@ export const updateOrderStatus = async (
       res.status(401).json({
         message: "User tidak terautentikasi",
       });
+
+      return;
+    }
+
+    // ==================================================
+    // CEK USER
+    // ==================================================
+
+    const user = await prisma.user.findFirst({
+      where: {
+        id: userId,
+        isActive: true,
+      },
+    });
+
+    if (!user) {
+      res.status(401).json({
+        message: "User tidak valid atau tidak aktif",
+      });
+
       return;
     }
 
@@ -308,27 +739,28 @@ export const updateOrderStatus = async (
     // CEK ORDER
     // ==================================================
 
-    const orderExists = await prisma.order.findUnique({
+    const order = await prisma.order.findUnique({
       where: {
-        id: String(id),
+        id,
       },
     });
 
-    if (!orderExists) {
+    if (!order) {
       res.status(404).json({
         message: "Pesanan tidak ditemukan",
       });
+
       return;
     }
 
     // ==================================================
-    // UPDATE STATUS + HISTORY
+    // UPDATE + HISTORY
     // ==================================================
 
     const result = await prisma.$transaction(async (tx) => {
       const updatedOrder = await tx.order.update({
         where: {
-          id: String(id),
+          id,
         },
 
         data: {
@@ -338,13 +770,13 @@ export const updateOrderStatus = async (
 
       const historyLog = await tx.orderStatusHistory.create({
         data: {
-          orderId: String(id),
+          orderId: id,
 
           status: validatedData.status,
 
           changedById: userId,
 
-          note: validatedData.note || null,
+          note: validatedData.note ?? null,
         },
       });
 
@@ -355,35 +787,36 @@ export const updateOrderStatus = async (
     });
 
     // ==================================================
+    // SOCKET
+    // ==================================================
+
+    emitOrderStatusChanged(result.updatedOrder);
+
+    // ==================================================
     // RESPONSE
     // ==================================================
 
     res.status(200).json({
-      message: "Status pesanan berhasil diperbarui dan dicatat di histori",
+      message: "Status pesanan berhasil diperbarui",
 
       data: result,
     });
   } catch (error: any) {
     console.error("UPDATE ORDER STATUS ERROR:", error);
 
-    // ==================================================
-    // ZOD VALIDATION ERROR
-    // ==================================================
-
     if (error.name === "ZodError") {
       res.status(400).json({
         message: "Validasi gagal",
+
         errors: error.errors,
       });
+
       return;
     }
 
-    // ==================================================
-    // INTERNAL SERVER ERROR
-    // ==================================================
-
     res.status(500).json({
       message: "Gagal memperbarui status pesanan",
+
       error: error.message,
     });
   }
@@ -398,15 +831,33 @@ export const getOrderStatusHistory = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
 
-    // ==================================================
-    // AMBIL HISTORY
-    // ==================================================
+    if (!id) {
+      res.status(400).json({
+        message: "ID pesanan wajib diisi",
+      });
+
+      return;
+    }
+
+    const order = await prisma.order.findUnique({
+      where: {
+        id,
+      },
+    });
+
+    if (!order) {
+      res.status(404).json({
+        message: "Pesanan tidak ditemukan",
+      });
+
+      return;
+    }
 
     const history = await prisma.orderStatusHistory.findMany({
       where: {
-        orderId: String(id),
+        orderId: id,
       },
 
       include: {
@@ -425,10 +876,6 @@ export const getOrderStatusHistory = async (
       },
     });
 
-    // ==================================================
-    // RESPONSE
-    // ==================================================
-
     res.status(200).json({
       data: history,
     });
@@ -436,7 +883,8 @@ export const getOrderStatusHistory = async (
     console.error("GET ORDER HISTORY ERROR:", error);
 
     res.status(500).json({
-      message: "Internal Server Error",
+      message: "Gagal mengambil histori pesanan",
+
       error: error.message,
     });
   }

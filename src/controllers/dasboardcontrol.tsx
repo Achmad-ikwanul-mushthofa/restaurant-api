@@ -1,50 +1,41 @@
 import { Request, Response } from "express";
 import { prisma } from "../utils/prisma";
 
-// ======================================================
-// DASHBOARD
-// ======================================================
-
 export const getDashboard = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
   try {
-    // ==================================================
-    // TODAY
-    // ==================================================
+    // CEK USER LOGIN
+    const userId = (req as any).user?.userId;
 
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "User tidak terautentikasi",
+      });
+      return;
+    }
+    // TANGGAL HARI INI
     const startOfToday = new Date();
-
     startOfToday.setHours(0, 0, 0, 0);
 
     const endOfToday = new Date();
-
     endOfToday.setHours(23, 59, 59, 999);
-
-    // ==================================================
     // PENJUALAN HARI INI
-    // ==================================================
-
     const todaySales = await prisma.order.aggregate({
       _sum: {
         totalPrice: true,
       },
-
       where: {
         paymentStatus: "PAID",
-
         createdAt: {
           gte: startOfToday,
           lte: endOfToday,
         },
       },
     });
-
-    // ==================================================
     // PESANAN HARI INI
-    // ==================================================
-
     const todayOrders = await prisma.order.count({
       where: {
         createdAt: {
@@ -53,21 +44,13 @@ export const getDashboard = async (
         },
       },
     });
-
-    // ==================================================
-    // ORDER PREPARING
-    // ==================================================
-
+    // ORDER SEDANG DIPROSES
     const preparingOrders = await prisma.order.count({
       where: {
         status: "PREPARING",
       },
     });
-
-    // ==================================================
-    // MENU
-    // ==================================================
-
+    // DATA MENU
     const totalMenus = await prisma.menuItem.count();
 
     const availableMenus = await prisma.menuItem.count({
@@ -75,11 +58,7 @@ export const getDashboard = async (
         isAvailable: true,
       },
     });
-
-    // ==================================================
-    // ORDER STATUS
-    // ==================================================
-
+    // STATUS ORDER
     const [pending, preparing, ready, served, completed] = await Promise.all([
       prisma.order.count({
         where: {
@@ -111,12 +90,39 @@ export const getDashboard = async (
         },
       }),
     ]);
+    // DATA MEJA
+    const totalTables = await prisma.restaurantTable.count();
 
-    // ==================================================
+    const activeTables = await prisma.restaurantTable.count({
+      where: {
+        status: "ACTIVE",
+      },
+    });
+
+    const occupiedTables = await prisma.restaurantTable.count({
+      where: {
+        status: "ACTIVE",
+        sessions: {
+          some: {
+            status: "ACTIVE",
+          },
+        },
+      },
+    });
+
+    const emptyTables = Math.max(0, activeTables - occupiedTables);
+
+    const inactiveTables = await prisma.restaurantTable.count({
+      where: {
+        status: "INACTIVE",
+      },
+    });
     // SALES CHART 7 HARI
-    // ==================================================
-
-    const salesChart = [];
+    const salesChart: {
+      date: string;
+      day: string;
+      sales: number;
+    }[] = [];
 
     const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
 
@@ -147,16 +153,14 @@ export const getDashboard = async (
       });
 
       salesChart.push({
+        date: date.toISOString().split("T")[0],
+
         day: dayNames[date.getDay()],
 
-        sales: sales._sum.totalPrice || 0,
+        sales: sales._sum.totalPrice ?? 0,
       });
     }
-
-    // ==================================================
-    // POPULAR MENU
-    // ==================================================
-
+    // MENU POPULER
     const paidOrders = await prisma.order.findMany({
       where: {
         paymentStatus: "PAID",
@@ -202,13 +206,9 @@ export const getDashboard = async (
         } else {
           menuSales.set(menu.id, {
             menuId: menu.id,
-
             name: menu.name,
-
             category: menu.category,
-
             price: menu.price,
-
             totalSold: item.quantity,
           });
         }
@@ -218,11 +218,7 @@ export const getDashboard = async (
     const popularMenus = Array.from(menuSales.values())
       .sort((a, b) => b.totalSold - a.totalSold)
       .slice(0, 5);
-
-    // ==================================================
-    // RECENT ORDERS
-    // ==================================================
-
+    // ORDER TERBARU
     const recentOrders = await prisma.order.findMany({
       take: 5,
 
@@ -237,6 +233,14 @@ export const getDashboard = async (
           },
         },
 
+        table: {
+          select: {
+            id: true,
+            tableNumber: true,
+            status: true,
+          },
+        },
+
         orderItems: {
           include: {
             menuItem: {
@@ -246,29 +250,50 @@ export const getDashboard = async (
             },
           },
         },
+
+        payment: true,
       },
     });
-
-    // ==================================================
     // RESPONSE
-    // ==================================================
-
     res.status(200).json({
       success: true,
 
       data: {
-        todaySales: todaySales._sum.totalPrice || 0,
+        // Penjualan
+        todaySales: todaySales._sum.totalPrice ?? 0,
 
+        // Jumlah order
         todayOrders,
 
+        // Order preparing
         preparingOrders,
 
-        availableMenus,
+        // Menu
+        menus: {
+          total: totalMenus,
 
-        totalMenus,
+          available: availableMenus,
 
+          unavailable: totalMenus - availableMenus,
+        },
+
+        // Meja
+        tables: {
+          total: totalTables,
+
+          active: activeTables,
+
+          occupied: occupiedTables,
+
+          empty: emptyTables,
+
+          inactive: inactiveTables,
+        },
+
+        // Grafik penjualan
         salesChart,
 
+        // Status order
         orderStatus: {
           pending,
           preparing,
@@ -277,8 +302,10 @@ export const getDashboard = async (
           completed,
         },
 
+        // Menu populer
         popularMenus,
 
+        // Order terbaru
         recentOrders,
       },
     });
