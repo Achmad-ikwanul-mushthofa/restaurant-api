@@ -9,6 +9,9 @@
         "esModuleInterop": true,
         "skipLibCheck": true,
         "forceConsistentCasingInFileNames": true,
+        // Path tetap relatif ke file ini, termasuk saat Vercel membuat tsconfig sementara
+        // di folder temp yang meng-extend file ini.
+        "typeRoots": ["./node_modules/@types"],
         "types": [
             "node"
         ]

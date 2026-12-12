@@ -1,3 +1,5 @@
+// Deklarasi tipe dirujuk langsung agar tetap terbaca walau compiler hanya diberi file entry (build Vercel).
+/// <reference path="../types/midtrans-client.d.ts" />
 import midtransClient from "midtrans-client";
 
 const serverKey = process.env.MIDTRANS_SERVER_KEY;
