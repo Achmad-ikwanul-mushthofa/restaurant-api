@@ -5,6 +5,7 @@ import http from "node:http";
 import cors from "cors";
 
 import { initSocket } from "./socket/socket";
+import { allowedOrigins } from "./utils/allowedOrigins";
 
 import authRoutes from "./routes/auth.routes";
 import menuRoutes from "./routes/menu.routes";
@@ -41,12 +42,7 @@ if (!jwtSecret) {
 // CORS
 // ==========================================
 
-const allowedOrigins = (
-  process.env.CORS_ORIGINS ?? "http://localhost:5173,http://localhost:5174"
-)
-  .split(",")
-  .map((origin) => origin.trim().replace(/\/+$/, ""))
-  .filter(Boolean);
+// Daftar origin diambil dari CORS_ORIGINS (lihat utils/allowedOrigins.ts).
 
 app.disable("x-powered-by");
 
