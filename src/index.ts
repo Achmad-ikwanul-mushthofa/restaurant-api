@@ -22,7 +22,6 @@ import tableRoutes from "./routes/table.routes";
 // ==========================================
 
 const app = express();
-const server = http.createServer(app);
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -184,22 +183,27 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
 app.use(errorHandler);
 
 // ==========================================
-// SOCKET.IO
+// SOCKET.IO DAN START SERVER
+// Di Vercel (env VERCEL terisi) aplikasi diekspor dan dijalankan
+// sebagai Vercel Function, jadi server dan Socket.IO tidak dinyalakan.
+// Frontend lalu memakai refresh berkala (VITE_USE_SOCKET=false).
 // ==========================================
 
-initSocket(server);
+if (!process.env.VERCEL) {
+  const server = http.createServer(app);
 
-// ==========================================
-// START SERVER
-// ==========================================
+  initSocket(server);
 
-server.listen(PORT, () => {
-  console.log("----------------------------------------");
-  console.log(" RestoInnApp Backend");
-  console.log("----------------------------------------");
-  console.log(`Backend berjalan di port ${PORT}`);
-  console.log(`API      : http://localhost:${PORT}`);
-  console.log(`Socket.IO: http://localhost:${PORT}`);
-  console.log(`CORS aktif untuk: ${allowedOrigins.join(", ")}`);
-  console.log("----------------------------------------");
-});
+  server.listen(PORT, () => {
+    console.log("----------------------------------------");
+    console.log(" RestoInnApp Backend");
+    console.log("----------------------------------------");
+    console.log(`Backend berjalan di port ${PORT}`);
+    console.log(`API      : http://localhost:${PORT}`);
+    console.log(`Socket.IO: http://localhost:${PORT}`);
+    console.log(`CORS aktif untuk: ${allowedOrigins.join(", ")}`);
+    console.log("----------------------------------------");
+  });
+}
+
+export default app;

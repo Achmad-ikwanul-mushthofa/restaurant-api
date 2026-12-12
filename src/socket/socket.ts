@@ -28,10 +28,8 @@ export const initSocket = (server: HttpServer): Server => {
   return io;
 };
 
-export const getIO = (): Server => {
-  if (!io) {
-    throw new Error("Socket.IO belum diinisialisasi");
-  }
+// Saat Socket.IO tidak aktif (deploy di Vercel), event diabaikan saja
+// supaya request tetap berhasil; frontend mengambil data lewat refresh berkala.
+const disabledIO = { emit: () => true } as unknown as Server;
 
-  return io;
-};
+export const getIO = (): Server => io ?? disabledIO;
