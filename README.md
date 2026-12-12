@@ -36,7 +36,7 @@ I built RestoinApp on my own during the DumbWays Full-Stack Developer program. I
 
 ## Features
 
-- JWT login for admin and staff accounts, plus staff management.
+- JWT login for admin and staff accounts. Only admins can create, edit or delete accounts, and the public demo admin account is locked so visitors cannot delete or change it.
 - Menu management with categories, stock and availability. Photos are stored as Base64 in the database.
 - Restaurant tables with a unique QR token. Scanning a table QR code starts a customer session for that table, and staff can end it when the guests leave.
 - Orders from the admin dashboard, the mobile POS and the customer app, with a status history: pending, preparing, ready, served, completed or cancelled.
@@ -55,7 +55,7 @@ All routes start with `/api`. Routes marked with 🔒 need a `Bearer` token from
 
 | Area | Routes |
 | --- | --- |
-| Auth | `POST /auth/login`, `POST /auth/register`, `GET /auth/staff`, `PUT /auth/staff/:id`, `DELETE /auth/staff/:id` |
+| Auth | `POST /auth/login`, 🔒 `POST /auth/register`, 🔒 `GET /auth/staff`, 🔒 `PUT /auth/staff/:id`, 🔒 `DELETE /auth/staff/:id` (admin role only) |
 | Menu | `GET /menu`, `GET /menu/popular`, `GET /menu/pos`, 🔒 `POST /menu`, 🔒 `PUT /menu/:id`, 🔒 `DELETE /menu/:id` |
 | Tables | `GET /tables/:tableToken` (validate a scanned QR), 🔒 `GET /tables`, 🔒 `POST /tables`, 🔒 `PATCH /tables/:id/status`, 🔒 `DELETE /tables/:id` |
 | Customer sessions | `POST /customer-sessions/start`, `GET /customer-sessions/:sessionToken`, `POST /customer-sessions/:sessionToken/complete`, 🔒 `PATCH /customer-sessions/admin/:sessionId/complete` |
@@ -91,6 +91,7 @@ Check that it runs: open http://localhost:3000/api/test.
 | `MIDTRANS_CLIENT_KEY` | Midtrans sandbox client key |
 | `MIDTRANS_IS_PRODUCTION` | `false` for the sandbox |
 | `CUSTOMER_APP_URL` | URL of the customer app, used for the Midtrans return page |
+| `DEMO_LOCKED_EMAILS` | Optional. Comma-separated accounts that cannot be edited or deleted. Defaults to `admin@restaurant.com`; set it to an empty value to turn the lock off |
 
 The seed creates `admin@restaurant.com` and `staff@restaurant.com`, both with the password `password123`.
 

@@ -5,6 +5,7 @@ import { Role, Prisma } from "@prisma/client";
 
 import { prisma } from "../utils/prisma";
 import { registerSchema, loginSchema } from "../validations/auth.schema";
+import { isLockedDemoAccount, LOCKED_DEMO_ACCOUNT_MESSAGE } from "../utils/demoAccounts";
 
 // ==========================================
 // REGISTER
@@ -251,6 +252,13 @@ export const updateStaff = async (
       return;
     }
 
+    if (isLockedDemoAccount(existingUser.email)) {
+      res.status(403).json({
+        message: LOCKED_DEMO_ACCOUNT_MESSAGE,
+      });
+      return;
+    }
+
     // ==========================================
     // CEK EMAIL
     // ==========================================
@@ -374,6 +382,13 @@ export const deleteStaff = async (
     if (!existingUser) {
       res.status(404).json({
         message: "Staf tidak ditemukan",
+      });
+      return;
+    }
+
+    if (isLockedDemoAccount(existingUser.email)) {
+      res.status(403).json({
+        message: LOCKED_DEMO_ACCOUNT_MESSAGE,
       });
       return;
     }

@@ -1,12 +1,17 @@
 import { Router } from "express";
 import { register, login, getAllStaff, updateStaff, deleteStaff  } from "../controllers/auth.controller";
+import { authenticateToken, authorizeRoles } from "../middlewares/auth.middleware";
 
 const router = Router();
 
-router.post("/register", register);
 router.post("/login", login);
-router.get("/staff", getAllStaff);
-router.put("/staff/:id", updateStaff);
-router.delete("/staff/:id", deleteStaff);
+
+// Kelola akun hanya untuk admin yang sudah login.
+const adminOnly = [authenticateToken, authorizeRoles("ADMIN")];
+
+router.post("/register", ...adminOnly, register);
+router.get("/staff", ...adminOnly, getAllStaff);
+router.put("/staff/:id", ...adminOnly, updateStaff);
+router.delete("/staff/:id", ...adminOnly, deleteStaff);
 
 export default router;
