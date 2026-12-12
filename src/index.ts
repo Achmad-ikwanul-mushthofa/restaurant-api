@@ -1,4 +1,6 @@
 import "dotenv/config";
+// Harus sebelum import lain: merapikan spasi/Tab di nilai env.
+import "./utils/trimEnv";
 
 import express, { type ErrorRequestHandler } from "express";
 import http from "node:http";
